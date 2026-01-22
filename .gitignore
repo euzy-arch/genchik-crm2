@@ -1,0 +1,66 @@
+# Mac OS системные файлы
+.DS_Store
+*.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Зависимости Node.js
+node_modules/
+server/node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Переменные окружения (исключаем все .env кроме примеров)
+.env
+.env.*
+!*.example
+!.env.example
+!.env.production.example
+
+# Базы данных SQLite
+*.db
+*.sqlite
+*.sqlite3
+database.db
+server/database.db
+
+# Логи
+*.log
+logs/
+
+# Сборка и артефакты
+dist/
+build/
+out/
+.next/
+public/build/
+
+# Coverage
+coverage/
+.nyc_output
+
+# IDE и редакторы
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+
+# Опциональные кэши
+.eslintcache
+.jest/
+*.tsbuildinfo
+.eslintcache
+
+# Docker (если есть)
+docker-compose.override.yml
+
+# Временные файлы
+tmp/
+temp/
