@@ -22,6 +22,247 @@ class MistralAIService {
         }
     }
 
+    async getAllOperationsData() {
+        try {
+            const operations = await this.fetchDataFromDB('/operations');
+            if (!operations || operations.length === 0) {
+                return null;
+            }
+
+            // Получаем детальные данные для лучшего анализа
+            const expensesByCategory = await this.fetchDataFromDB('/analytics/expenses-by-category');
+            const summary = await this.fetchDataFromDB('/analytics/summary');
+
+            return {
+                allOperations: operations,
+                expensesByCategory: expensesByCategory || [],
+                summary: summary || {},
+                totalOperations: operations.length,
+                totalExpenses: operations.filter(op => op.type === 'expense')
+                    .reduce((sum, op) => sum + (op.amount || 0), 0),
+                totalIncomes: operations.filter(op => op.type === 'income')
+                    .reduce((sum, op) => sum + (op.amount || 0), 0)
+            };
+        } catch (error) {
+            console.error('❌ Ошибка получения всех данных:', error);
+            return null;
+        }
+    }
+
+    formatCurrency(amount) {
+        if (!amount && amount !== 0) return '0 ₽';
+        return new Intl.NumberFormat('ru-RU', {
+            style: 'currency',
+            currency: 'RUB',
+            minimumFractionDigits: 0,
+        }).format(amount);
+    }
+
+    extractFinancialContext(message, operationsData) {
+        if (!operationsData) {
+            return 'В системе пока нет финансовых операций.';
+        }
+
+        const { allOperations, expensesByCategory, summary, totalExpenses, totalIncomes } = operationsData;
+        const lowerMessage = message.toLowerCase();
+
+        let context = '📊 ФИНАНСОВЫЕ ДАННЫЕ ПОЛЬЗОВАТЕЛЯ:\n\n';
+
+        // Общая статистика
+        context += `📈 ОБЩАЯ СТАТИСТИКА:\n`;
+        context += `• Всего операций: ${allOperations.length}\n`;
+        context += `• Доходы: ${this.formatCurrency(totalIncomes)}\n`;
+        context += `• Расходы: ${this.formatCurrency(totalExpenses)}\n`;
+        context += `• Баланс: ${this.formatCurrency(totalIncomes - totalExpenses)}\n\n`;
+
+        // Если пользователь спрашивает про конкретные категории
+        if (lowerMessage.includes('штраф') || lowerMessage.includes('госпошлин')) {
+            const penaltyOps = allOperations.filter(op =>
+                op.description &&
+                (op.description.toLowerCase().includes('штраф') ||
+                    op.description.toLowerCase().includes('госпошлин'))
+            );
+            if (penaltyOps.length > 0) {
+                const penaltyTotal = penaltyOps.reduce((sum, op) => sum + (op.amount || 0), 0);
+                context += `🚔 ШТРАФЫ И ГОСПОШЛИНЫ:\n`;
+                context += `• Операций: ${penaltyOps.length}\n`;
+                context += `• Общая сумма: ${this.formatCurrency(penaltyTotal)}\n`;
+                penaltyOps.slice(0, 3).forEach((op, i) => {
+                    const date = op.operation_date ? new Date(op.operation_date).toLocaleDateString('ru-RU') : 'нет даты';
+                    context += `  ${i+1}. ${op.description || 'Без описания'} - ${this.formatCurrency(op.amount)} (${date})\n`;
+                });
+                context += '\n';
+            }
+        }
+
+        if (lowerMessage.includes('сплит') || lowerMessage.includes('кондиционер') || lowerMessage.includes('ремонт')) {
+            const repairOps = allOperations.filter(op =>
+                op.description &&
+                (op.description.toLowerCase().includes('сплит') ||
+                    op.description.toLowerCase().includes('кондиционер') ||
+                    op.description.toLowerCase().includes('ремонт'))
+            );
+            if (repairOps.length > 0) {
+                const repairTotal = repairOps.reduce((sum, op) => sum + (op.amount || 0), 0);
+                context += `🔧 РЕМОНТ И ТЕХНИКА:\n`;
+                context += `• Операций: ${repairOps.length}\n`;
+                context += `• Общая сумма: ${this.formatCurrency(repairTotal)}\n`;
+                repairOps.slice(0, 3).forEach((op, i) => {
+                    const date = op.operation_date ? new Date(op.operation_date).toLocaleDateString('ru-RU') : 'нет даты';
+                    context += `  ${i+1}. ${op.description || 'Без описания'} - ${this.formatCurrency(op.amount)} (${date})\n`;
+                });
+                context += '\n';
+            }
+        }
+
+        // Топ категории расходов
+        if (expensesByCategory.length > 0) {
+            context += `🏷️ РАСХОДЫ ПО КАТЕГОРИЯМ (топ-5):\n`;
+            expensesByCategory.slice(0, 5).forEach((cat, i) => {
+                const percentage = totalExpenses > 0 ? Math.round((cat.total_amount / totalExpenses) * 100) : 0;
+                context += `• ${cat.name}: ${this.formatCurrency(cat.total_amount)} (${cat.operations_count || 0} операций, ${percentage}%)\n`;
+            });
+            context += '\n';
+        }
+
+        // Последние операции
+        if (allOperations.length > 0) {
+            context += `📝 ПОСЛЕДНИЕ ОПЕРАЦИИ:\n`;
+            allOperations.slice(0, 5).forEach((op, i) => {
+                const typeIcon = op.type === 'expense' ? '🔴' : '🟢';
+                const date = op.operation_date ? new Date(op.operation_date).toLocaleDateString('ru-RU') : 'нет даты';
+                const category = op.category_name ? ` [${op.category_name}]` : '';
+                context += `${i+1}. ${typeIcon} ${this.formatCurrency(op.amount)} - ${op.description || 'Без описания'}${category} (${date})\n`;
+            });
+        }
+
+        return context;
+    }
+
+    async chatWithAI(message, context = 'general') {
+        console.log(`📨 AI запрос: "${message.substring(0, 100)}${message.length > 100 ? '...' : ''}"`);
+
+        try {
+            // ВСЕГДА получаем данные из БД для контекста
+            const operationsData = await this.getAllOperationsData();
+
+            // Формируем промпт с данными
+            const dataContext = operationsData ?
+                this.extractFinancialContext(message, operationsData) :
+                'В системе нет финансовых данных.';
+
+            const enhancedPrompt = `${dataContext}\n\n🎯 ВОПРОС ПОЛЬЗОВАТЕЛЯ: ${message}\n\n📋 ПРОСЬБА: Ответь на русском, используй конкретные цифры из данных выше, давай детальные рекомендации.`;
+
+            const response = await this.client.chat.complete({
+                model: this.model,
+                messages: [
+                    {
+                        role: "system",
+                        content: `Ты профессиональный финансовый аналитик и помощник. 
+Ты получаешь ВСЕ финансовые данные пользователя и его вопрос.
+Анализируй данные, используй КОНКРЕТНЫЕ ЦИФРЫ, сравнивай, делай выводы.
+Давай ПРАКТИЧЕСКИЕ РЕКОМЕНДАЦИИ.
+Отвечай ТОЛЬКО на русском языке.
+Будь МАКСИМАЛЬНО ПОДРОБНЫМ и ПОЛЕЗНЫМ.`
+                    },
+                    {
+                        role: "user",
+                        content: enhancedPrompt
+                    }
+                ],
+                temperature: 0.7,
+                maxTokens: 2000
+            });
+
+            const aiResponse = response.choices[0].message.content;
+            const tokens = response.usage.totalTokens;
+
+            console.log(`✅ Mistral ответил (${tokens} токенов)`);
+            return {
+                success: true,
+                response: aiResponse,
+                tokens: tokens,
+                provider: 'mistral'
+            };
+        } catch (error) {
+            console.error('❌ Ошибка Mistral API:', error.message);
+            // Фолбэк на локальный ответ с базовыми данными
+            return await this.generateLocalFallback(message);
+        }
+    }
+
+    async generateLocalFallback(message) {
+        try {
+            const operationsData = await this.getAllOperationsData();
+            if (!operationsData) {
+                return {
+                    success: true,
+                    response: "Привет! Я финансовый помощник. В системе пока нет операций для анализа. Добавьте доходы и расходы, и я смогу помочь!",
+                    tokens: 0,
+                    isFallback: true
+                };
+            }
+
+            const { allOperations, totalExpenses, totalIncomes } = operationsData;
+            const lowerMessage = message.toLowerCase();
+
+            let response = '';
+
+            if (lowerMessage.includes('сколько потратил') || lowerMessage.includes('расходы')) {
+                response = `📊 Ваши расходы: ${this.formatCurrency(totalExpenses)}\n`;
+                response += `📈 Ваши доходы: ${this.formatCurrency(totalIncomes)}\n`;
+                response += `💰 Баланс: ${this.formatCurrency(totalIncomes - totalExpenses)}\n\n`;
+
+                // Если спрашивают про конкретное
+                if (lowerMessage.includes('штраф')) {
+                    const penalties = allOperations.filter(op =>
+                        op.description && op.description.toLowerCase().includes('штраф')
+                    );
+                    if (penalties.length > 0) {
+                        const penaltyTotal = penalties.reduce((sum, op) => sum + (op.amount || 0), 0);
+                        response += `🚔 На штрафы потрачено: ${this.formatCurrency(penaltyTotal)} (${penalties.length} операций)\n`;
+                    }
+                }
+
+                if (lowerMessage.includes('сплит') || lowerMessage.includes('ремонт')) {
+                    const repairs = allOperations.filter(op =>
+                        op.description &&
+                        (op.description.toLowerCase().includes('сплит') ||
+                            op.description.toLowerCase().includes('ремонт'))
+                    );
+                    if (repairs.length > 0) {
+                        const repairTotal = repairs.reduce((sum, op) => sum + (op.amount || 0), 0);
+                        response += `🔧 На ремонт/технику потрачено: ${this.formatCurrency(repairTotal)} (${repairs.length} операций)\n`;
+                    }
+                }
+            } else {
+                response = `Я ваш финансовый помощник! 📊\n\n`;
+                response += `В системе ${allOperations.length} операций.\n`;
+                response += `Доходы: ${this.formatCurrency(totalIncomes)}\n`;
+                response += `Расходы: ${this.formatCurrency(totalExpenses)}\n`;
+                response += `Баланс: ${this.formatCurrency(totalIncomes - totalExpenses)}\n\n`;
+                response += `Задавайте конкретные вопросы о ваших финансах!`;
+            }
+
+            return {
+                success: true,
+                response: response,
+                tokens: 0,
+                isFallback: true
+            };
+        } catch (error) {
+            console.error('❌ Ошибка в фолбэке:', error);
+            return {
+                success: true,
+                response: "Привет! Я финансовый помощник. В данный момент есть технические проблемы. Пожалуйста, попробуйте позже.",
+                tokens: 0,
+                isFallback: true
+            };
+        }
+    }
+
+    // === СТАРЫЕ МЕТОДЫ (оставляем без изменений) ===
+
     async getRealExpensesData() {
         try {
             const expensesData = await this.fetchDataFromDB('/analytics/expenses-by-category');
@@ -167,60 +408,6 @@ ${JSON.stringify(historicalData, null, 2)}
         }
     }
 
-    async chatWithAI(message, context = 'general') {
-        console.log(`📨 AI запрос: "${message.substring(0, 50)}..." (${context})`);
-
-        try {
-            let enhancedMessage = message;
-
-            if (message.toLowerCase().includes('анализ') ||
-                message.toLowerCase().includes('данны') ||
-                message.toLowerCase().includes('расход') ||
-                message.toLowerCase().includes('экономи')) {
-
-                console.log('🔍 Запрос требует данных из БД...');
-                const expenses = await this.fetchDataFromDB('/analytics/expenses-by-category');
-                const stats = await this.fetchDataFromDB('/analytics/statistics?period=month');
-
-                if (expenses && stats) {
-                    const dataSummary = `
-КОНТЕКСТ ДАННЫХ ПОЛЬЗОВАТЕЛЯ:
-- Всего категорий расходов: ${expenses.length}
-- Топ-3 категории: ${expenses.slice(0, 3).map(e => `${e.name}: ${e.total_amount}₽`).join(', ')}
-- Общие расходы за месяц: ${stats.total_expenses || 'нет данных'}₽
-- Прибыль: ${stats.profit || 'нет данных'}₽
-`;
-                    enhancedMessage = `${dataSummary}\n\nВОПРОС ПОЛЬЗОВАТЕЛЯ: ${message}`;
-                }
-            }
-
-            const systemPrompt = this.getSystemPrompt(context);
-            const response = await this.client.chat.complete({
-                model: this.model,
-                messages: [
-                    { role: "system", content: systemPrompt },
-                    { role: "user", content: enhancedMessage }
-                ],
-                temperature: 0.7,
-                maxTokens: 1500
-            });
-
-            const aiResponse = response.choices[0].message.content;
-            const tokens = response.usage.totalTokens;
-
-            console.log(`✅ Mistral ответил (${tokens} токенов)`);
-            return {
-                success: true,
-                response: aiResponse,
-                tokens: tokens,
-                provider: 'mistral'
-            };
-        } catch (error) {
-            console.error('❌ Ошибка Mistral API:', error.message);
-            return await this.mockResponse(message, context);
-        }
-    }
-
     async getQuarterData() {
         try {
             const now = new Date();
@@ -322,23 +509,6 @@ ${JSON.stringify(historicalData, null, 2)}
             forecast: "## Прогноз\n\nТестовые данные. Реальные данные будут доступны после настройки.",
             historicalData: [],
             tokens: 0
-        };
-    }
-
-    async mockResponse(message, context) {
-        await new Promise(resolve => setTimeout(resolve, 500));
-        const responses = {
-            'economy': `## Рекомендации по экономии\n\nНа основе тестовых данных:\n1. **Бухгалтерские услуги** (45,000₽) → можно сократить\n2. **Канцелярия** (15,000₽) → оптовые закупки\n3. **Аренда** (30,000₽) → пересмотр договора`,
-            'report': `# Финансовый отчет\n\nТестовые данные. Добавьте реальные операции для подробного анализа.`,
-            'forecast': `## Прогноз\n\nНа основе тестовых данных. Добавьте исторические данные для точного прогноза.`,
-            'general': `Привет! Я ваш финансовый помощник. Для получения точных рекомендаций добавьте реальные данные о доходах и расходах.`
-        };
-
-        return {
-            success: true,
-            response: responses[context] || responses.general,
-            tokens: 100,
-            isMock: true
         };
     }
 
