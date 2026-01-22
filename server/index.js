@@ -23,9 +23,19 @@ const app = express();
 const PORT = 5001;
 
 app.use(cors({
-    origin: ['http://localhost:3000', 'http://localhost:5173'],
-    credentials: true
+  origin: [
+    'http://localhost:5173',      // Ваш локальный фронт (Vite)
+    'http://localhost:3000',      // Альтернативный локальный порт
+    'http://158.160.210.162:3002', // Серверный фронт
+    'http://158.160.210.162:5173', // Если Vite на сервере
+    'http://158.160.210.162'      // Без порта если через nginx
+  ],
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+  credentials: true,
+  optionsSuccessStatus: 200
 }));
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

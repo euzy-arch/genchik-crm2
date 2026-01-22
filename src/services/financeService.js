@@ -1,6 +1,6 @@
 class FinanceService {
     constructor() {
-        this.baseUrl = 'http://localhost:5001/api';
+        this.baseUrl = 'http://158.160.210.162:5001/api';
     }
 
     async request(endpoint, options = {}) {
